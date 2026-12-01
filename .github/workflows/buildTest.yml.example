@@ -1,0 +1,399 @@
+# =============================================================================
+# OPTIONAL WORKFLOW — rename to enable
+# Build Test: check the PUBLISHED module, after Build and Release
+# =============================================================================
+#
+# TO ENABLE: rename this file to buildTest.yml (remove the .example extension).
+# The tests it runs are already in the buildTest folder.
+#
+# Unit tests load your functions from source/, so they can't see what the build
+# changes: the manifest's export lists, the compiled .psm1, and how the package
+# installs. After "Build and Release" succeeds, this installs the version it just
+# published from this repository's GitHub Packages feed, and runs every
+# *.Tests.ps1 in the buildTest folder against it.
+#
+# buildTest/Module.Build.Tests.ps1 checks every public function and alias in
+# source/functions is exported, and nothing else. Add your own black-box tests
+# beside it.
+#
+# No secrets are needed: the module is in this repository's own package feed,
+# so the default GITHUB_TOKEN can read it. GitHub Packages lowercases the package
+# id, which breaks Import-Module by name on case-sensitive Linux, so the install
+# folder is renamed to match the manifest (Resolve-MFModuleCase, inlined below so
+# this workflow does not need ModuleForge).
+#
+# If your Build and Release workflow has a different name, change the
+# workflows: entry below to match it.
+#
+# RELEASE NOTES: the result is added to the tested version's GitHub release
+# notes, as a Build Test section, including when the tests fail. A second job
+# writes it, with only contents: write, and runs none of the module's code. It
+# replaces only its own section, so a re-run updates it and your own edits to
+# the notes are left alone. To turn it off, run
+# Update-MFProject -BuildTestReleaseNotes $false, which sets
+# buildTestReleaseNotes in moduleForgeConfig.xml.
+# =============================================================================
+
+name: Build Test
+
+on:
+  workflow_run:
+    workflows: ["Build and Release"]
+    types:
+      - completed
+  workflow_dispatch:
+
+jobs:
+  buildTest:
+    # Auto-run only when the upstream build succeeded and published something; always run on manual dispatch.
+    # A dry run of Build and Release succeeds without publishing, and says DRY RUN in its run name
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && !contains(github.event.workflow_run.display_title, 'DRY RUN')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read   # checkout
+      packages: read   # read this repo's GitHub Packages NuGet feed
+    # Passed to the releaseNotes job. Set as soon as each is known, so a run that fails part way still reports what it got
+    outputs:
+      module_version: ${{ steps.tests.outputs.module_version }}
+      mf_version: ${{ steps.tests.outputs.mf_version }}
+      result: ${{ steps.tests.outputs.result }}
+      passed: ${{ steps.tests.outputs.passed }}
+      failed: ${{ steps.tests.outputs.failed }}
+      total: ${{ steps.tests.outputs.total }}
+      failed_files: ${{ steps.tests.outputs.failed_files }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies #Pester from BuildDependencies.psd1, as the other workflows use
+        shell: pwsh
+        run: |
+          $VerbosePreference = 'Continue'
+          $installed = ./scripts/Install-MFBuildDependencies.ps1 -Name Pester
+          $installed | Format-Table
+          #Each step is a new session, so the test step imports this exact version
+          "PESTER_VERSION=$($installed.ModuleVersion)" >> $env:GITHUB_ENV
+
+      - name: Register GitHub Packages repository
+        shell: pwsh
+        if: success()
+        run: |
+          $VerbosePreference = 'Continue'
+          $repoUrl = "https://nuget.pkg.github.com/$($env:GITHUB_REPOSITORY_OWNER)/index.json"
+          Write-Verbose "GitHub Packages feed: $repoUrl"
+          Register-PSResourceRepository -Name 'myGHPackages' -Uri $repoUrl -Trusted
+          Get-PSResourceRepository | Select-Object Name,Uri,Trusted | Format-List
+
+      - name: Install published module and run build tests
+        id: tests
+        shell: pwsh
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $VerbosePreference = 'Continue'
+
+          # --- Inline module-case fix (no ModuleForge dependency) ------------------
+          # Verbatim copy of Resolve-MFModuleCase from the ModuleForge repo's
+          # psgalleryRelease_NoModuleForge.yml. GitHub Packages lowercases the package
+          # id, so the installed folder casing won't match the manifest; this renames
+          # the folder to the manifest base name so Import-Module by name works on Linux.
+          function Resolve-MFModuleCase
+          {
+              [CmdletBinding()]
+              [OutputType([PSCustomObject])]
+              PARAM(
+                  [Parameter(Mandatory,ValueFromPipeline,ValueFromPipelineByPropertyName)]
+                  [string]$ModuleName,
+                  [Parameter()]
+                  [string[]]$ModuleFolder
+              )
+              begin{
+                  $folderVersionSelect = @(
+                      'FullName'
+                      'Name'
+                      @{
+                          Name = 'Semver'
+                          Expression = {
+                              try {
+                                  [semver]"$($_.Name)"
+                              }catch {
+                                  $null
+                              }
+                          }
+                      }
+                  )
+              }
+              process{
+                  $moduleCandidates = [System.Collections.Generic.List[string]]::new()
+                  if($ModuleFolder)
+                  {
+                      write-verbose "Checking defined folder: $ModuleFolder"
+                      $foundItems = Get-ChildItem -Path $ModuleFolder -Recurse -Filter $ModuleName -Directory
+                      $foundItems.foreach{
+                          $moduleCandidates.Add($_.FullName)
+                      }
+                  }else{
+                      $locations = $env:PSModulePath -split [IO.Path]::PathSeparator
+                      $locations.Foreach{
+                          try{
+                              $foundItems = Get-ChildItem -Path $_ -Recurse -Filter $ModuleName -Directory -ErrorAction Ignore
+                              $foundItems.foreach{
+                                  $moduleCandidates.Add($_.FullName)
+                              }
+                          }catch{
+                              Write-Warning "Skipping path $_ due to read or permission errors"
+                          }
+                      }
+                  }
+                  $moduleCandidates = $moduleCandidates.ToArray()
+                  Write-Verbose "Found $($moduleCandidates.count) locations."
+                  if(!$moduleCandidates -or $moduleCandidates.Count -lt 1)
+                  {
+                      Write-Warning "No module folders found for module: $ModuleName"
+                  }
+                  $moduleCandidates.forEach{
+                      $moduleFolderBasename = $(Get-Item $_).BaseName
+                      Remove-Variable latestVersion,modManifest,BaseFolderRefresh -ErrorAction Ignore
+                      Write-Verbose "Checking folder $_ for latest module version"
+                      $latestVersion = $(Get-ChildItem -path $_|Select-Object $folderVersionSelect).where{$_.Semver}|Sort-Object -Property Semver -Descending|Select-Object -First 1
+                      if($latestVersion)
+                      {
+                          Write-Verbose "Found latest version of: $($latestVersion.Name)"
+                          $modManifest = $(Get-ChildItem -Path $latestVersion.FullName).where{$_.name -eq  "$ModuleName.psd1"}|Select-Object -first 1
+                          Write-Verbose "Found Manifest name with: $($modManifest.basename)"
+                          If($(Get-Item $_).BaseName -cne $modManifest.basename)
+                          {
+                              Write-Warning "Case mismatch between module folder $moduleFolderBasename and $($modManifest.basename)"
+                              write-verbose "Attempt to rename folder to manifest basename to correct for casing"
+                              try{
+                                  Rename-Item -path $_ -NewName $modManifest.BaseName -Force -Erroraction Stop
+                                  Start-Sleep -Seconds 4
+                                  Write-Verbose 'Folder Rename attempted'
+                              }catch{
+                                  write-warning 'Error renaming folder'
+                              }
+                              $Parent = Split-Path $_ -Parent
+                              $NewFullPath = Join-Path $Parent $modManifest.BaseName
+                              try{
+                                  $BaseFolderRefresh = Get-Item $NewFullPath
+                              }catch{
+                                  $BaseFolderRefresh = Get-Item $_
+                              }
+                              [PSCustomObject]@{
+                                  FolderFullName = $BaseFolderRefresh.FullName
+                                  FolderBaseName = $BaseFolderRefresh.BaseName
+                                  ManifestName = $modManifest.BaseName
+                                  RenameAttempt = $true
+                                  ManifestAndFolderMatch = if($BaseFolderRefresh.BaseName -ceq $modManifest.BaseName){$true}else{$false}
+                              }
+                          }else{
+                              Write-Verbose "Case match between module folder $moduleFolderBasename and $($modManifest.basename) - All Ok"
+                              [PSCustomObject]@{
+                                  FolderFullName = $_
+                                  FolderBaseName = $moduleFolderBasename
+                                  ManifestName = $modManifest.BaseName
+                                  RenameAttempt = $false
+                                  ManifestAndFolderMatch = if($moduleFolderBasename -ceq $modManifest.BaseName){$true}else{$false}
+                              }
+                          }
+                          Write-Verbose "Finished checking folder $_"
+                      }else{
+                          Write-Warning "No module versions found for $modulename in folder $_"
+                      }
+                  }
+              }
+          }
+          # -------------------------------------------------------------------------
+
+          $credential = New-Object System.Management.Automation.PSCredential(
+            'githubActions',
+            (ConvertTo-SecureString $env:GH_TOKEN -AsPlainText -Force)
+          )
+
+          if(-not (Test-Path ./moduleForgeConfig.xml)){
+            throw 'Unable to read moduleForgeConfig.xml'
+          }
+          $moduleName = (Import-Clixml ./moduleForgeConfig.xml).moduleName
+          Write-Verbose "Module under test: $moduleName"
+
+          # Get the latest fresh-built version straight from the GitHub Packages feed
+          # (including prereleases). GitHub Packages can lag a few seconds behind the
+          # publish step, so retry the lookup.
+          $selectedRelease = $null
+          for($attempt = 1; $attempt -le 6 -and -not $selectedRelease; $attempt++){
+            Write-Verbose "Find attempt $attempt for latest $moduleName"
+            $selectedRelease = Find-PSResource -Repository myGHPackages -Name $moduleName `
+              -Credential $credential -Prerelease -ErrorAction SilentlyContinue | Select-Object -First 1
+            if(-not $selectedRelease){ Start-Sleep -Seconds 10 }
+          }
+          if(-not $selectedRelease){ throw "No published $moduleName found on GitHub Packages" }
+          $moduleVersion = if($selectedRelease.Prerelease){ "$($selectedRelease.Version)-$($selectedRelease.Prerelease)" } else { "$($selectedRelease.Version)" }
+          Write-Verbose "Latest published ${moduleName}: $moduleVersion"
+          "module_version=$moduleVersion" >> $env:GITHUB_OUTPUT
+          $selectedRelease | Install-PSResource -Credential $credential
+
+          # The "name fix" — correct module folder casing for case-sensitive Linux imports
+          Write-Verbose 'Resolving module case'
+          Resolve-MFModuleCase -ModuleName $moduleName
+          $moduleFound = $(Get-Module -ListAvailable).where{ $_.Name -ieq $moduleName } |
+            Sort-Object Version -Descending | Select-Object -First 1
+          if(-not $moduleFound){ throw "Module $moduleName not found after install — case resolution may have failed" }
+          Write-Verbose "Installed at: $($moduleFound.ModuleBase)"
+
+          # --- Provenance --------------------------------------------------------
+          # Dump everything installed (prerelease-aware, unlike Get-Module .Version)
+          Write-Host '--- Installed PSResources ---'
+          Get-InstalledPSResource | Sort-Object Name |
+            Format-Table Name,Version,Prerelease,Repository -AutoSize | Out-String | Write-Host
+
+          # ModuleForge stamps the version it built with into the compiled .psm1 header,
+          # including any prerelease label (e.g. 1.4.0-prev003)
+          $psm1Path = Join-Path $moduleFound.ModuleBase "$moduleName.psm1"
+          $mfBuiltVersion = 'unknown'
+          if(Test-Path $psm1Path){
+            $headerLine = Get-Content $psm1Path -TotalCount 6 |
+              Select-String -Pattern 'ModuleForge Version:' | Select-Object -First 1
+            if($headerLine){ $mfBuiltVersion = ($headerLine.ToString() -replace '.*ModuleForge Version:\s*','').Trim() }
+          }
+          "mf_version=$mfBuiltVersion" >> $env:GITHUB_OUTPUT
+
+          # Run the black-box build test suite against the installed module
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION
+          $config = New-PesterConfiguration
+          $config.Run.Path        = './buildTest'
+          $config.Run.PassThru    = $true
+          $config.Output.Verbosity = 'Detailed'
+          $result = Invoke-Pester -Configuration $config
+
+          #For the release notes. Written before the result is checked, so a failed run still reports its counts
+          "result=$($result.Result)" >> $env:GITHUB_OUTPUT
+          "passed=$($result.PassedCount)" >> $env:GITHUB_OUTPUT
+          "failed=$($result.FailedCount)" >> $env:GITHUB_OUTPUT
+          "total=$($result.TotalCount)" >> $env:GITHUB_OUTPUT
+          "failed_files=$($result.FailedContainersCount)" >> $env:GITHUB_OUTPUT
+
+          #Result also catches a test file that failed to load, which FailedCount does not count
+          if($result.FailedCount -gt 0 -or $result.Result -ne 'Passed'){
+            throw "buildTest: $($result.FailedCount) test(s) failed against the published module"
+          }
+          Write-Host ''
+          Write-Host '================ buildTest summary ================'
+          Write-Host "✅ Passed: $($result.PassedCount) test(s)"
+          Write-Host "   Module under test : $moduleName $moduleVersion"
+          Write-Host "   Built with        : ModuleForge $mfBuiltVersion"
+          Write-Host '=================================================='
+
+  releaseNotes:
+    # Writes the result into the tested version's release notes, including when the tests fail.
+    # Runs none of the module's code, so this is the only job with write access. Turn it off with
+    # Update-MFProject -BuildTestReleaseNotes $false
+    needs: buildTest
+    if: ${{ !cancelled() && needs.buildTest.result != 'skipped' && needs.buildTest.outputs.module_version != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # edit the release notes, and read moduleForgeConfig.xml
+    steps:
+      - name: Checkout the project settings
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: moduleForgeConfig.xml # The settings file only, so nothing else from the repository is here
+          sparse-checkout-cone-mode: false
+
+      - name: Write the Build Test section in the release notes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_RESULT: ${{ needs.buildTest.result }}
+          MODULE_VERSION: ${{ needs.buildTest.outputs.module_version }}
+          MF_VERSION: ${{ needs.buildTest.outputs.mf_version }}
+          TEST_RESULT: ${{ needs.buildTest.outputs.result }}
+          PASSED: ${{ needs.buildTest.outputs.passed }}
+          FAILED: ${{ needs.buildTest.outputs.failed }}
+          TOTAL: ${{ needs.buildTest.outputs.total }}
+          FAILED_FILES: ${{ needs.buildTest.outputs.failed_files }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $VerbosePreference = 'Continue'
+
+          # On unless the project turns it off. Configs made before the setting existed don't have it, so they're on too
+          if(Test-Path ./moduleForgeConfig.xml){
+            $config = Import-Clixml ./moduleForgeConfig.xml
+            if($config.PSObject.Properties['buildTestReleaseNotes'] -and $config.buildTestReleaseNotes -eq $false){
+              Write-Host 'buildTestReleaseNotes is off in moduleForgeConfig.xml, so the release notes are left as they are'
+              return
+            }
+          }
+
+          # These values came from the test job, which ran the published module, so only the expected shapes are used:
+          # versions that look like versions, whole numbers, and a known result. Nothing else reaches the notes
+          $versionPattern = '^\d+\.\d+\.\d+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'
+          $moduleVersion = "$env:MODULE_VERSION"
+          if($moduleVersion -notmatch $versionPattern){
+            Write-Warning "The tested version '$moduleVersion' doesn't look like a version, so there's no release to update"
+            return
+          }
+          $mfVersion = if("$env:MF_VERSION" -match $versionPattern){ "$env:MF_VERSION" }else{ 'unknown' }
+          $toCount = { param($Value) $number = 0; if([int]::TryParse("$Value", [ref]$number) -and $number -ge 0){ $number }else{ 0 } }
+          $passed = & $toCount $env:PASSED
+          $failed = & $toCount $env:FAILED
+          $total = & $toCount $env:TOTAL
+          $failedFiles = & $toCount $env:FAILED_FILES
+
+          $summary = if($env:TEST_RESULT -eq 'Passed' -and $env:JOB_RESULT -eq 'success'){
+            "✅ **Passed**: $passed of $total tests passed against the published module."
+          }elseif($env:TEST_RESULT -eq 'Failed'){
+            $text = "❌ **Failed**: $failed of $total tests failed against the published module"
+            if($failedFiles -gt 0){ $text += ", and $failedFiles test files failed to load" }
+            "$text."
+          }else{
+            '⚠️ **Did not finish**: the tests did not run to the end. The run log says why.'
+          }
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT"
+          $runName = if([int]$env:GITHUB_RUN_ATTEMPT -gt 1){ "run $env:GITHUB_RUN_ID, attempt $env:GITHUB_RUN_ATTEMPT" }else{ "run $env:GITHUB_RUN_ID" }
+
+          $startMarker = '<!-- buildtest:start -->'
+          $endMarker = '<!-- buildtest:end -->'
+          $section = @(
+            $startMarker
+            '## Build Test'
+            ''
+            $summary
+            ''
+            "- Built with ModuleForge $mfVersion"
+            "- Tested $((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm')) UTC, [$runName]($runUrl)"
+            $endMarker
+          ) -join "`n"
+
+          $headers = @{
+            Authorization          = "Bearer $env:GH_TOKEN"
+            Accept                 = 'application/vnd.github+json'
+            'X-GitHub-Api-Version' = '2022-11-28'
+          }
+          $api = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY"
+          try{
+            $release = Invoke-RestMethod -Uri "$api/releases/tags/v$moduleVersion" -Headers $headers
+          }catch{
+            Write-Warning "No release for v$moduleVersion, so there are no notes to update: $($_.Exception.Message)"
+            return
+          }
+
+          # Only the section between the markers is replaced, so the rest of the notes, and any edits to them, are kept
+          $body = "$($release.body)"
+          $start = $body.IndexOf($startMarker)
+          $end = $body.IndexOf($endMarker)
+          if($start -ge 0 -and $end -gt $start){
+            $body = $body.Substring(0, $start) + $section + $body.Substring($end + $endMarker.Length)
+          }else{
+            $body = $body.TrimEnd() + "`n`n" + $section
+          }
+          if($body -eq $release.body){
+            Write-Verbose "v$moduleVersion is already up to date"
+            return
+          }
+          $null = Invoke-RestMethod -Method Patch -Uri "$api/releases/$($release.id)" -Headers $headers -Body (@{ body = $body } | ConvertTo-Json) -ContentType 'application/json; charset=utf-8'
+          Write-Host "Wrote the Build Test section in the v$moduleVersion release notes"
