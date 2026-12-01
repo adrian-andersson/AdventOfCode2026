@@ -1,19 +1,19 @@
-function Get-A26MostCommonItem
+function Get-A26ItemByFrequency
 {
     <#
         .SYNOPSIS
-            Gets the items that appear most often in a list.
+            Gets the items that appear most often, or least often, in a list.
 
         .DESCRIPTION
             Counts how often each distinct item appears, and returns the most common ones with their counts,
-            most common first. Items with the same count are ordered by value, so the result is always the same
-            for the same input.
+            most common first. With -Least, returns the least common ones instead, least common first.
 
+            Items with the same count are ordered by value, so the result is always the same for the same input.
             Warns when an item left out has the same count as the last one returned, as the puzzle may expect a
             different tie-break.
 
         .EXAMPLE
-            Get-A26MostCommonItem -InputObject 1,2,2,3,3,3 -Top 2
+            Get-A26ItemByFrequency -InputObject 1,2,2,3,3,3 -Top 2
 
             #### DESCRIPTION
             Gets the two most common numbers.
@@ -22,6 +22,18 @@ function Get-A26MostCommonItem
             Value Count
             ----- -----
                 3     3
+                2     2
+
+        .EXAMPLE
+            Get-A26ItemByFrequency -InputObject 1,2,2,3,3,3 -Top 2 -Least
+
+            #### DESCRIPTION
+            Gets the two least common numbers.
+
+            #### OUTPUT
+            Value Count
+            ----- -----
+                1     1
                 2     2
 
         .NOTES
@@ -34,10 +46,13 @@ function Get-A26MostCommonItem
         #The items to count
         [Parameter(Mandatory)]
         [object[]]$InputObject,
-        #How many of the most common items to return
+        #How many items to return
         [Parameter()]
         [ValidateRange(1, [int]::MaxValue)]
-        [int]$Top = 1
+        [int]$Top = 1,
+        #Return the least common items, rather than the most common
+        [Parameter()]
+        [switch]$Least
     )
     begin{
         #Return the script name when running verbose, makes it tidier
@@ -56,7 +71,7 @@ function Get-A26MostCommonItem
         }
         write-verbose "Counted $($InputObject.Count) items, $($counts.Count) distinct"
 
-        $sorted = @($counts.GetEnumerator() | Sort-Object -Property @{Expression = 'Value'; Descending = $true}, @{Expression = 'Key'; Ascending = $true})
+        $sorted = @($counts.GetEnumerator() | Sort-Object -Property @{Expression = 'Value'; Descending = !$Least}, @{Expression = 'Key'; Ascending = $true})
 
         if($sorted.Count -gt $Top -and $sorted[$Top - 1].Value -eq $sorted[$Top].Value)
         {

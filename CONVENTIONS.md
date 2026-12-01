@@ -30,7 +30,7 @@ AdventOfCode2026 is built with [ModuleForge](https://adrian-andersson.github.io/
 This module solves [Advent of Code 2026](https://adventofcode.com/2026), one puzzle a day.
 
 - **One public function per day: `Resolve-A26Day{X}`**, where X is the day, such as `Resolve-A26Day1`. It takes the puzzle input with `-Path`, or one line at a time from the pipeline, and `-Part` to choose part 1 or 2.
-- **Helpers go in `source/private`, prefixed `A26`**, such as `Get-A26MostCommonItem`. Reuse them across days, rather than copying code between days.
+- **Helpers go in `source/private`, prefixed `A26`**, such as `Get-A26ItemByFrequency`. Reuse them across days, rather than copying code between days.
 - **Never commit puzzle inputs or puzzle text.** Advent of Code asks that they aren't shared. Keep your input in `inputs/`, which git ignores, or outside the repo.
 - **Test each day against the puzzle's worked example**, written into the test itself.
 - **Watch for large numbers.** Products and sums can pass `[long]::MaxValue`, which PowerShell quietly turns into an imprecise `[double]`. Use `[System.Numerics.BigInteger]` where that can happen.

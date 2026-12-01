@@ -5,8 +5,10 @@ function Resolve-A26Day1
             Solves Advent of Code 2026, day 1: Dusty Shed.
 
         .DESCRIPTION
-            Part 1: the input is a list of container IDs, one per line. Finds the three IDs that appear most often,
-            and returns them multiplied together.
+            The input is a list of container IDs, one per line.
+
+            Part 1: finds the three IDs that appear most often, and returns them multiplied together.
+            Part 2: finds the three IDs that appear least often, and returns them multiplied together.
 
             Reads the input from a file with -Path, or from the pipeline, one ID per line.
 
@@ -28,6 +30,15 @@ function Resolve-A26Day1
             #### OUTPUT
             186276
 
+        .EXAMPLE
+            Resolve-A26Day1 -Path ./inputs/1.txt -Part 2
+
+            #### DESCRIPTION
+            Solves part 2, the product of the three least common IDs.
+
+            #### OUTPUT
+            193050
+
         .NOTES
             Author: Adrian Andersson
     #>
@@ -42,9 +53,9 @@ function Resolve-A26Day1
         [Parameter(Mandatory, ParameterSetName = 'InputObject', ValueFromPipeline)]
         [AllowEmptyString()]
         [string[]]$InputObject,
-        #Which part of the puzzle to solve. Part 2 unlocks once part 1 is solved
+        #Which part of the puzzle to solve
         [Parameter()]
-        [ValidateSet(1)]
+        [ValidateSet(1, 2)]
         [int]$Part = 1
     )
     begin{
@@ -91,12 +102,14 @@ function Resolve-A26Day1
             $ids.Add($id)
         }
 
-        $mostCommon = Get-A26MostCommonItem -InputObject $ids.ToArray() -Top 3
-        write-verbose "Most common IDs: $(($mostCommon | ForEach-Object { "$($_.Value) (x$($_.Count))" }) -join ', ')"
+        #Part 1 wants the most common IDs, part 2 the least common
+        $leastCommon = $Part -eq 2
+        $chosen = Get-A26ItemByFrequency -InputObject $ids.ToArray() -Top 3 -Least:$leastCommon
+        write-verbose "$(if($leastCommon){'Least'}else{'Most'}) common IDs: $(($chosen | ForEach-Object { "$($_.Value) (x$($_.Count))" }) -join ', ')"
 
         #BigInteger, as multiplying longs past [long]::MaxValue quietly turns into an imprecise double
         $product = [System.Numerics.BigInteger]::One
-        foreach($entry in $mostCommon)
+        foreach($entry in $chosen)
         {
             $product = $product * [System.Numerics.BigInteger]$entry.Value
         }

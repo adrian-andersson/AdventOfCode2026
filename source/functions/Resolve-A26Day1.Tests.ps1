@@ -10,7 +10,7 @@ BeforeAll{
     #Dependencies by file name anywhere under source/, loaded in this order. Throws if one is missing or found twice
     $dependencies = & (Join-Path -Path $projectRoot -ChildPath 'scripts' -AdditionalChildPath 'Get-MFTestDependency.ps1') -SourcePath $sourcePath -Name @(
         'Read-A26Input.ps1'
-        'Get-A26MostCommonItem.ps1'
+        'Get-A26ItemByFrequency.ps1'
     )
     $dependencies.ForEach{ . $_ }
 
@@ -45,6 +45,18 @@ Describe 'Resolve-A26Day1' {
         }
     }
 
+    Context 'Part 2, the worked example' {
+        It 'Should give 193050 from a file' {
+            $inputPath = Join-Path $TestDrive 'example.txt'
+            $example | Set-Content -Path $inputPath
+            Resolve-A26Day1 -Path $inputPath -Part 2 | Should -Be 193050
+        }
+
+        It 'Should give 193050 from the pipeline' {
+            $example | Resolve-A26Day1 -Part 2 | Should -Be 193050
+        }
+    }
+
     Context 'Large IDs' {
         It 'Should multiply past [long]::MaxValue without losing precision' {
             $big = '9999999999'
@@ -63,8 +75,8 @@ Describe 'Resolve-A26Day1' {
             { @('1','2') | Resolve-A26Day1 } | Should -Throw '*at least 3*'
         }
 
-        It 'Should not accept a part that is not solved yet' {
-            { $example | Resolve-A26Day1 -Part 2 } | Should -Throw
+        It 'Should not accept a part that does not exist' {
+            { $example | Resolve-A26Day1 -Part 3 } | Should -Throw
         }
     }
 }
